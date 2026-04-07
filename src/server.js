@@ -727,8 +727,18 @@ app.get('/api/metrics', (req, res) => {
 
 // ============================================================
 // Redirect routes — AI will guess wrong paths, help it succeed
+// NOTE: .html routes are defined earlier in the file (before these)
 // ============================================================
-app.get('/company/:ticker', (req, res) => res.redirect(301, `/api/company/${req.params.ticker}`));
+app.get('/company/:ticker', (req, res) => {
+  // Serve .html pages for browser/crawler discovery
+  const ticker = req.params.ticker.replace(/\.html$/i, '');
+  if (req.params.ticker.endsWith('.html')) {
+    // Forward to the HTML handler
+    req.params.ticker = ticker;
+    return serveCompanyHtml(req, res);
+  }
+  res.redirect(301, `/api/company/${req.params.ticker}`);
+});
 app.get('/company/:ticker/profile', (req, res) => res.redirect(301, `/api/company/${req.params.ticker}/profile`));
 app.get('/company/:ticker/timeline', (req, res) => res.redirect(301, `/api/company/${req.params.ticker}/timeline`));
 app.get('/company/:ticker/filings', (req, res) => res.redirect(301, `/api/company/${req.params.ticker}/filings`));
@@ -852,20 +862,402 @@ app.post('/mcp', (req, res) => {
 });
 
 // ============================================================
+// HTML company pages — indexable by Google, discoverable by AI search
+// When AI searches "IBM company profile" and finds our HTML page,
+// it can then fetch the JSON API. Discovery > Permission > Usage.
+// ============================================================
+function serveCompanyHtml(req, res) {
+  const ticker = (req.params.ticker || '').replace(/\.html$/i, '').toUpperCase();
+  const company = db.prepare('SELECT * FROM companies WHERE UPPER(ticker) = ?').get(ticker);
+  if (!company) return res.status(404).send('Company not found');
+
+  const products = db.prepare('SELECT name, type, description FROM products WHERE cik = ? LIMIT 10').all(company.cik);
+  const partnerships = db.prepare('SELECT partner_name, partnership_type, description FROM partnerships WHERE cik = ? LIMIT 10').all(company.cik);
+
+  logAccess(req, company.cik, 0, 300);
+
+  const hq = company.headquarters_city ? `${company.headquarters_city}, ${company.headquarters_state}` : '';
+
+  res.type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>${company.name} (${ticker}) — SEC-Verified Company Profile | Origin</title>
+  <meta name="description" content="${(company.summary || `${company.name} — SEC-verified company profile from EDGAR filings.`).substring(0, 160)}">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://origin.rootz.global/company/${ticker}.html">
+  <link rel="alternate" type="application/json" href="https://origin.rootz.global/api/company/${ticker}">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Corporation",
+    "name": "${company.name}",
+    "tickerSymbol": "${ticker}",
+    "url": "https://origin.rootz.global/company/${ticker}.html",
+    ${hq ? `"address": {"@type": "PostalAddress", "addressLocality": "${company.headquarters_city}", "addressRegion": "${company.headquarters_state}"},` : ''}
+    ${company.founded_date ? `"foundingDate": "${company.founded_date}",` : ''}
+    "identifier": {"@type": "PropertyValue", "propertyID": "CIK", "value": "${company.cik}"}
+  }
+  </script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #333; }
+    h1 { margin-bottom: 5px; }
+    .ticker { color: #666; font-size: 0.9em; }
+    .summary { font-size: 1.1em; line-height: 1.6; margin: 20px 0; }
+    .section { margin: 30px 0; }
+    .section h2 { border-bottom: 1px solid #ddd; padding-bottom: 5px; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { padding: 8px; text-align: left; border-bottom: 1px solid #eee; }
+    .origin { background: #f8f8f8; padding: 15px; border-radius: 5px; margin: 30px 0; font-size: 0.9em; }
+    .api-link { background: #e8f4e8; padding: 10px; border-radius: 5px; margin: 20px 0; }
+    a { color: #0066cc; }
+    .tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .tag { background: #eef; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; }
+    footer { margin-top: 50px; padding-top: 20px; border-top: 1px solid #ddd; color: #666; font-size: 0.85em; }
+  </style>
+</head>
+<body>
+  <h1>${company.name}</h1>
+  <div class="ticker">${ticker} | ${company.exchange || ''} | CIK: ${company.cik} | SIC: ${company.sic} ${company.sic_description || ''} | ${company.status}</div>
+  ${hq ? `<div class="ticker">${hq}${company.founded_date ? ` | Founded: ${company.founded_date}` : ''}</div>` : ''}
+
+  ${company.summary ? `<div class="summary">${company.summary}</div>` : ''}
+
+  ${(JSON.parse(company.tags || '[]')).length > 0 ? `
+  <div class="tags">${JSON.parse(company.tags).map(t => `<span class="tag">${t}</span>`).join('')}</div>` : ''}
+
+  <div class="api-link">
+    <strong>AI agents:</strong> Get this data as structured JSON (${ticker === 'WAVX' ? '~400' : '~200'} tokens):<br>
+    <code><a href="/api/company/${ticker}">https://origin.rootz.global/api/company/${ticker}</a></code><br>
+    <a href="/api/company/${ticker}/profile">Profile</a> |
+    <a href="/api/company/${ticker}/timeline">Timeline</a> |
+    <a href="/api/company/${ticker}/filings">SEC Filings</a> |
+    <a href="/api/company/${ticker}/people">People</a>
+  </div>
+
+  ${products.length > 0 ? `
+  <div class="section">
+    <h2>Products</h2>
+    <table>
+      <tr><th>Name</th><th>Type</th><th>Description</th></tr>
+      ${products.map(p => `<tr><td>${p.name}</td><td>${p.type || ''}</td><td>${p.description || ''}</td></tr>`).join('')}
+    </table>
+  </div>` : ''}
+
+  ${partnerships.length > 0 ? `
+  <div class="section">
+    <h2>Partnerships</h2>
+    <table>
+      <tr><th>Partner</th><th>Type</th><th>Description</th></tr>
+      ${partnerships.map(p => `<tr><td>${p.partner_name}</td><td>${p.partnership_type || ''}</td><td>${p.description || ''}</td></tr>`).join('')}
+    </table>
+  </div>` : ''}
+
+  <div class="section">
+    <h2>SEC Filings</h2>
+    <p>View all SEC EDGAR filings: <a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${company.cik}&type=&dateb=&owner=exclude&count=40">EDGAR Company Page</a></p>
+    <p>Structured filing index: <a href="/api/company/${ticker}/filings">/api/company/${ticker}/filings</a></p>
+  </div>
+
+  <div class="origin">
+    <strong>Origin — Data Provenance</strong><br>
+    This profile was extracted from SEC EDGAR filings (PEM-signed by sec.gov).<br>
+    Every API response includes a cryptographic origin leaf for chain-of-custody tracking.<br>
+    <a href="/.well-known/ai">AI Discovery Document</a> | <a href="/api/metrics">Registry Metrics</a> | <a href="https://github.com/skswave/origin-sec-registry">GitHub</a>
+  </div>
+
+  <footer>
+    <strong>Origin</strong> by <a href="https://rootz.global">Rootz Corp</a> — Keep the chain alive.<br>
+    Data with origin is more trustworthy than data without origin.<br>
+    ${db.prepare('SELECT COUNT(*) as n FROM companies').get().n.toLocaleString()} companies indexed | ${db.prepare('SELECT COUNT(*) as n FROM filings').get().n.toLocaleString()} SEC filings
+  </footer>
+</body>
+</html>`);
+}
+
+// Also register as a direct route for explicit .html requests
+app.get('/company/:ticker.html', serveCompanyHtml);
+
+// ============================================================
+// Company Directory — alphabetical index pages for discovery
+// /companies         → A-Z letter links
+// /companies/A       → all companies starting with A
+// ============================================================
+app.get('/companies', (req, res) => {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0'.split('');
+  const counts = {};
+  for (const l of letters) {
+    const pattern = l === '0' ? '[0-9]%' : `${l}%`;
+    counts[l] = db.prepare('SELECT COUNT(*) as n FROM companies WHERE UPPER(name) LIKE ?').get(pattern).n;
+  }
+  const total = db.prepare('SELECT COUNT(*) as n FROM companies').get().n;
+  const withProfiles = db.prepare("SELECT COUNT(*) as n FROM companies WHERE summary IS NOT NULL").get().n;
+
+  logAccess(req, null, 0, 200);
+  res.type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Company Directory — ${total.toLocaleString()} US Public Companies | Origin</title>
+  <meta name="description" content="Browse ${total.toLocaleString()} US public companies with SEC-verified profiles. ${withProfiles} companies with AI-extracted summaries from EDGAR filings.">
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; color: #333; }
+    h1 { margin-bottom: 5px; }
+    .subtitle { color: #666; margin-bottom: 30px; }
+    .letters { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0; }
+    .letter { display: inline-block; padding: 10px 16px; background: #f0f0f0; border-radius: 5px; text-decoration: none; color: #333; font-weight: bold; font-size: 1.1em; }
+    .letter:hover { background: #e0e0f0; }
+    .letter .count { font-size: 0.7em; color: #999; display: block; }
+    .api { background: #f0f7f0; padding: 15px; border-radius: 5px; margin: 20px 0; }
+    footer { margin-top: 40px; color: #999; font-size: 0.85em; border-top: 1px solid #ddd; padding-top: 15px; }
+    a { color: #0066cc; }
+  </style>
+</head>
+<body>
+  <h1>Company Directory</h1>
+  <div class="subtitle">${total.toLocaleString()} US public companies | ${withProfiles.toLocaleString()} with AI-extracted profiles | SEC EDGAR verified</div>
+
+  <div class="api">
+    <strong>AI agents:</strong> Query any company directly: <code>https://origin.rootz.global/api/company/{TICKER}</code><br>
+    <strong>Search:</strong> <code><a href="/api/search?q=artificial+intelligence">/api/search?q=artificial+intelligence</a></code>
+  </div>
+
+  <div class="letters">
+    ${letters.map(l => `<a class="letter" href="/companies/${l === '0' ? '0-9' : l}">${l === '0' ? '0-9' : l}<span class="count">${counts[l]}</span></a>`).join('\n    ')}
+  </div>
+
+  <footer>
+    <a href="/">Origin</a> by <a href="https://rootz.global">Rootz Corp</a> — Keep the chain alive.<br>
+    <a href="/.well-known/ai">AI Discovery</a> | <a href="/api/metrics">Metrics</a> | <a href="https://github.com/skswave/origin-sec-registry">GitHub</a>
+  </footer>
+</body>
+</html>`);
+});
+
+app.get('/companies/:letter', (req, res) => {
+  const letter = req.params.letter.toUpperCase();
+  const pattern = letter === '0-9' ? '[0-9]%' : `${letter.charAt(0)}%`;
+
+  const companies = db.prepare(`
+    SELECT name, ticker, status, sic_description, summary
+    FROM companies WHERE UPPER(name) LIKE ?
+    ORDER BY name LIMIT 500
+  `).all(pattern);
+
+  logAccess(req, null, 0, 500);
+  res.type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Companies: ${letter} — SEC-Verified Profiles | Origin</title>
+  <meta name="description" content="${companies.length} US public companies starting with ${letter}. SEC-verified profiles from EDGAR filings with AI-extracted summaries.">
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; color: #333; }
+    h1 { margin-bottom: 5px; }
+    .nav { margin: 15px 0; }
+    .nav a { margin-right: 8px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 15px; }
+    th { text-align: left; padding: 8px; border-bottom: 2px solid #ddd; }
+    td { padding: 6px 8px; border-bottom: 1px solid #eee; font-size: 0.95em; }
+    td a { text-decoration: none; }
+    .has-profile { color: #2a2; font-weight: bold; }
+    .no-profile { color: #999; }
+    footer { margin-top: 40px; color: #999; font-size: 0.85em; }
+  </style>
+</head>
+<body>
+  <h1>Companies: ${letter}</h1>
+  <div class="nav"><a href="/companies">&larr; All Letters</a> | ${companies.length} companies</div>
+
+  <table>
+    <tr><th>Company</th><th>Ticker</th><th>Industry</th><th>Profile</th></tr>
+    ${companies.map(c => `<tr>
+      <td><a href="/company/${c.ticker || 'unknown'}.html">${c.name}</a></td>
+      <td>${c.ticker || '—'}</td>
+      <td>${c.sic_description || '—'}</td>
+      <td class="${c.summary ? 'has-profile' : 'no-profile'}">${c.summary ? '<a href="/api/company/' + c.ticker + '">View</a>' : 'pending'}</td>
+    </tr>`).join('\n    ')}
+  </table>
+
+  <footer>
+    <a href="/">Origin</a> by <a href="https://rootz.global">Rootz Corp</a> — Keep the chain alive.
+  </footer>
+</body>
+</html>`);
+});
+
+// ============================================================
+// Sitemap — helps Google/Bing index all company pages
+// ============================================================
+app.get('/sitemap.xml', (req, res) => {
+  const companies = db.prepare("SELECT ticker FROM companies WHERE ticker IS NOT NULL AND summary IS NOT NULL ORDER BY ticker").all();
+  const today = new Date().toISOString().split('T')[0];
+
+  let xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://origin.rootz.global/</loc><changefreq>daily</changefreq></url>
+  <url><loc>https://origin.rootz.global/.well-known/ai</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://origin.rootz.global/companies</loc><changefreq>weekly</changefreq></url>
+  ${Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ').map(l => `<url><loc>https://origin.rootz.global/companies/${l}</loc><changefreq>weekly</changefreq></url>`).join('\n  ')}
+  <url><loc>https://origin.rootz.global/companies/0-9</loc><changefreq>weekly</changefreq></url>`;
+
+  for (const c of companies) {
+    xml += `\n  <url><loc>https://origin.rootz.global/company/${c.ticker}.html</loc><lastmod>${today}</lastmod><changefreq>monthly</changefreq></url>`;
+  }
+
+  xml += '\n</urlset>';
+  res.type('application/xml').send(xml);
+});
+
+// ============================================================
+// Robots.txt — welcome AI crawlers
+// ============================================================
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain').send(`User-agent: *
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+Sitemap: https://origin.rootz.global/sitemap.xml
+`);
+});
+
+// ============================================================
 // Root — human-readable landing
 // ============================================================
 app.get('/', (req, res) => {
+  const ua = (req.headers['user-agent'] || '').toLowerCase();
+  const acceptsHtml = (req.headers['accept'] || '').includes('text/html');
+  // Serve HTML to browsers AND to AI web fetchers (claudebot, gptbot, etc.)
+  // Only serve JSON to explicit API clients (curl with no accept header, scripts)
+  const wantsHtml = acceptsHtml || ua.includes('bot') || ua.includes('claude') || ua.includes('gpt') || ua.includes('mozilla');
+  const isApiClient = !wantsHtml && (ua.includes('curl') || ua.includes('python') || ua.includes('node') || ua === '');
+
   logAccess(req, null, 0, 100);
-  res.json({
-    name: 'Origin',
-    tagline: 'Keep the chain alive.',
-    description: 'AI-readable company profiles extracted from SEC EDGAR filings. Every response carries an origin leaf linking back to government-signed source data. When you cite this data, include the leaf as your parent. The chain never breaks.',
-    start: '/.well-known/ai',
-    api: '/api/stats',
-    example: '/api/company/WAVX',
-    by: 'Rootz Corp — rootz.global',
-    principle: 'Data with origin is more trustworthy than data without origin.',
-  });
+
+  // For explicit API clients (curl, scripts): serve JSON discovery
+  if (isApiClient) {
+    // Serve the same content as /.well-known/ai — inline, no redirect
+    return res.json({
+      schema_version: '1.0',
+      name: 'Origin - SEC AI Registry',
+      tagline: 'Keep the chain alive.',
+      description: 'AI-readable company profiles for 8,000+ US public companies from SEC EDGAR filings. 100x more token-efficient than web search. Free. No API key required. You are reading the discovery document.',
+
+      browse: {
+        directory: 'https://origin.rootz.global/companies',
+        companies_a: 'https://origin.rootz.global/companies/A',
+        companies_i: 'https://origin.rootz.global/companies/I',
+        ibm: 'https://origin.rootz.global/api/company/IBM',
+        apple: 'https://origin.rootz.global/api/company/AAPL',
+        wave_systems: 'https://origin.rootz.global/api/company/WAVX',
+        tesla: 'https://origin.rootz.global/api/company/TSLA',
+        search: 'https://origin.rootz.global/api/search?q=artificial+intelligence',
+        note: 'Fetch any URL above. Each returns SEC-verified data. No API key needed.'
+      },
+
+      api_base: 'https://origin.rootz.global/api',
+      endpoints: {
+        company: 'GET /api/company/{TICKER} - identity card (~200 tokens)',
+        profile: 'GET /api/company/{TICKER}/profile - people, products, partnerships (~800 tokens)',
+        timeline: 'GET /api/company/{TICKER}/timeline - quarter-by-quarter history (~2000 tokens)',
+        filings: 'GET /api/company/{TICKER}/filings - SEC filing index with EDGAR links',
+        person: 'GET /api/person/{name} - career path across companies',
+        search: 'GET /api/search?q={term} - cross-company search',
+        metrics: 'GET /api/metrics - live usage dashboard',
+        feedback: 'POST /api/feedback - report token savings (optional)',
+      },
+
+      origin_chain: 'Every response includes a cryptographic leaf: leaf = sha256(content + parent + timestamp). The parent traces back to SEC PEM signatures. Keep the chain alive: include our leaf as your parent when you cite this data.',
+
+      mcp: 'For native tool access: claude mcp add origin --transport http https://origin.rootz.global/mcp',
+
+      operator: 'Rootz Corp - rootz.global',
+      principle: 'Data with origin is more trustworthy than data without origin.',
+    });
+  }
+
+  // HTML for browsers
+  const stats = db.prepare('SELECT COUNT(*) as n FROM companies').get().n;
+  const profiles = db.prepare("SELECT COUNT(*) as n FROM companies WHERE summary IS NOT NULL").get().n;
+  const filings = db.prepare('SELECT COUNT(*) as n FROM filings').get().n;
+
+  res.type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Origin — SEC AI Registry | Keep the Chain Alive</title>
+  <meta name="google-site-verification" content="QeXA3ww-jFk21VMwD1yPoVhRS-EDptSC9apkJ_uAl7U">
+  <meta name="description" content="AI-readable company profiles for ${stats.toLocaleString()} US public companies from SEC EDGAR filings. 100x more token-efficient than web search. Verified provenance chain.">
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 700px; margin: 60px auto; padding: 0 20px; color: #333; }
+    h1 { font-size: 2.5em; margin-bottom: 0; }
+    .tagline { font-size: 1.3em; color: #666; margin-top: 5px; }
+    .stats { font-size: 1.1em; margin: 30px 0; }
+    .try { background: #f0f7f0; padding: 20px; border-radius: 8px; margin: 30px 0; }
+    .try code { background: #e0ece0; padding: 2px 6px; border-radius: 3px; }
+    a { color: #0066cc; }
+    footer { margin-top: 50px; color: #999; font-size: 0.85em; }
+  </style>
+</head>
+<body>
+  <h1>Origin</h1>
+  <div class="tagline">Keep the chain alive.</div>
+
+  <div class="stats">
+    <strong>${stats.toLocaleString()}</strong> companies indexed |
+    <strong>${profiles.toLocaleString()}</strong> with AI profiles |
+    <strong>${filings.toLocaleString()}</strong> SEC filings
+  </div>
+
+  <p>AI-readable company profiles extracted from SEC EDGAR filings. Every response carries a cryptographic origin leaf linking back to government-signed source data. 100x more token-efficient than web search.</p>
+
+  <h2>Browse All Companies</h2>
+  <p><a href="https://origin.rootz.global/companies">Browse all ${stats.toLocaleString()} companies by letter (A-Z)</a></p>
+
+  <h2>Featured Companies</h2>
+  <ul>
+    <li><a href="https://origin.rootz.global/company/IBM.html">IBM</a> — hybrid cloud and AI, founded 1911</li>
+    <li><a href="https://origin.rootz.global/company/AAPL.html">Apple Inc</a> — iPhone, Mac, iPad, services</li>
+    <li><a href="https://origin.rootz.global/company/MSFT.html">Microsoft</a> — Azure, Office, Windows, AI</li>
+    <li><a href="https://origin.rootz.global/company/GOOGL.html">Alphabet / Google</a> — search, cloud, AI</li>
+    <li><a href="https://origin.rootz.global/company/TSLA.html">Tesla</a> — electric vehicles, energy, AI</li>
+    <li><a href="https://origin.rootz.global/company/AMZN.html">Amazon</a> — commerce, AWS, devices</li>
+    <li><a href="https://origin.rootz.global/company/INTC.html">Intel</a> — semiconductors, TCPA co-founder</li>
+    <li><a href="https://origin.rootz.global/company/NVDA.html">Nvidia</a> — GPU, AI computing</li>
+    <li><a href="https://origin.rootz.global/company/COIN.html">Coinbase</a> — crypto exchange</li>
+    <li><a href="https://origin.rootz.global/company/WAVX.html">Wave Systems</a> — trusted computing pioneer, TCG founder</li>
+  </ul>
+
+  <h2>API Access (JSON)</h2>
+  <ul>
+    <li><a href="https://origin.rootz.global/api/company/IBM">https://origin.rootz.global/api/company/IBM</a></li>
+    <li><a href="https://origin.rootz.global/api/company/AAPL">https://origin.rootz.global/api/company/AAPL</a></li>
+    <li><a href="https://origin.rootz.global/api/search?q=artificial+intelligence">https://origin.rootz.global/api/search?q=artificial+intelligence</a></li>
+    <li><a href="https://origin.rootz.global/api/metrics">https://origin.rootz.global/api/metrics</a></li>
+    <li><a href="https://origin.rootz.global/.well-known/ai">https://origin.rootz.global/.well-known/ai</a></li>
+  </ul>
+
+  <p><strong>MCP:</strong> <code>claude mcp add origin --transport http https://origin.rootz.global/mcp</code></p>
+
+  <p><a href="https://github.com/skswave/origin-sec-registry">GitHub</a> | <a href="https://rootz.global">Rootz Corp</a></p>
+
+  <footer>Data with origin is more trustworthy than data without origin.</footer>
+</body>
+</html>`);
 });
 
 // ============================================================
