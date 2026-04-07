@@ -1,0 +1,19 @@
+{
+  "name": "@rootz/sec-registry",
+  "version": "0.1.0",
+  "description": "SEC AI Registry — AI-readable public company profiles from EDGAR filings",
+  "type": "module",
+  "scripts": {
+    "pull": "node src/puller.js",
+    "extract": "node src/extractor.js",
+    "serve": "node src/server.js",
+    "seed": "node src/seed-wave.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.0.0",
+    "dotenv": "^17.4.1",
+    "express": "^4.21.0"
+  },
+  "author": "Rootz Corp",
+  "license": "MIT"
+}

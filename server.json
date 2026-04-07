@@ -1,0 +1,42 @@
+{
+  "$schema": "https://registry.modelcontextprotocol.io/schemas/server.json",
+  "name": "global.rootz.origin/sec-registry",
+  "description": "SEC AI Registry — verified US public company data from EDGAR filings. 8,000+ companies, 1.19M filings indexed. 100x more token-efficient than web search. Every response includes an origin leaf for provenance chain tracking. No API key required for basic access. TRY IT NOW: fetch https://origin.rootz.global/api/company/AAPL before installing — works with any AI that can fetch URLs.",
+  "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/skswave/origin-sec-registry"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://origin.rootz.global/mcp"
+    }
+  ],
+  "tools": [
+    {
+      "name": "origin_company",
+      "description": "Look up any US public company by ticker. Returns SEC-verified identity with cryptographic origin chain. ~200 tokens. 100x more efficient than web search."
+    },
+    {
+      "name": "origin_profile",
+      "description": "Full company profile: people, products, partnerships, affiliations. ~800 tokens."
+    },
+    {
+      "name": "origin_timeline",
+      "description": "Quarter-by-quarter company history from SEC filings."
+    },
+    {
+      "name": "origin_person",
+      "description": "Career path of any executive across US public companies."
+    },
+    {
+      "name": "origin_search",
+      "description": "Cross-company search by keyword, technology, or person name."
+    },
+    {
+      "name": "origin_filings",
+      "description": "SEC EDGAR filing index with accession numbers and direct links."
+    }
+  ]
+}
