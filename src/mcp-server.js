@@ -136,6 +136,65 @@ const TOOLS = [
       },
       required: ['ticker']
     }
+  },
+  {
+    name: 'origin_quote',
+    description: 'Get the latest end-of-day stock quote for a company. Returns OHLCV (open, high, low, close, volume), VWAP, trade count, and origin provenance leaf. Data sourced from Massive.com SIP consolidated feed. Use this for any stock price question.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticker: { type: 'string', description: 'Stock ticker symbol (e.g., AAPL, NVDA, TSLA)' },
+        history: { type: 'integer', description: 'Optional: number of days of history to return (default: 1, max: 365)' }
+      },
+      required: ['ticker']
+    }
+  },
+  {
+    name: 'origin_transcripts',
+    description: 'Search earnings call transcripts across 122 companies. Query by topic (ai, trusted_computing, blockchain, data_center, quantum, cybersecurity, robotics, automotive, gaming, etc.), company ticker, or free text. Returns extracted facts, speakers, and financial metrics. Add first:true to find when each company first mentioned a topic.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticker: { type: 'string', description: 'Optional: filter by company ticker (e.g., NVDA)' },
+        topic: { type: 'string', description: 'Optional: topic tag (ai, trusted_computing, blockchain, data_center, quantum, cybersecurity, robotics, autonomous, gaming, automotive, semiconductor, gpu, capex, sovereign, regulation, healthcare, enterprise, platform, supply_chain, networking, cloud)' },
+        q: { type: 'string', description: 'Optional: free text search across all facts' },
+        first: { type: 'boolean', description: 'Optional: if true, returns first-mention date per company for the topic' }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'origin_upload',
+    description: 'Upload company content to Origin for immediate AI accessibility. Use this to publish business descriptions, FAQs, presentations, transcripts, or press releases. Content is live instantly with an origin provenance leaf. Requires subscriber API key.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticker: { type: 'string', description: 'Stock ticker symbol (e.g., NVDA)' },
+        content_type: {
+          type: 'string',
+          description: 'Type of content',
+          enum: ['business_description', 'faq', 'presentation', 'transcript', 'press_release', 'annual_report', 'esg', 'other']
+        },
+        title: { type: 'string', description: 'Title of the content (e.g., "Q4 FY2026 Business Overview")' },
+        content: { type: 'string', description: 'The content body in Markdown format' },
+        effective_date: { type: 'string', description: 'When this content is effective from (YYYY-MM-DD)' },
+        expiry_date: { type: 'string', description: 'Optional: when to stop serving this content (YYYY-MM-DD)' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional topic tags (e.g., ["ai", "data_center", "guidance"])' }
+      },
+      required: ['ticker', 'content_type', 'title', 'content', 'effective_date']
+    }
+  },
+  {
+    name: 'origin_content',
+    description: 'Get company-published content from Origin. Returns business descriptions, FAQs, presentations, and other materials uploaded by the company IR team. Only shows current content (effective_date <= today, not expired).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticker: { type: 'string', description: 'Stock ticker symbol' },
+        type: { type: 'string', description: 'Optional: filter by content type (business_description, faq, presentation, etc.)' }
+      },
+      required: ['ticker']
+    }
   }
 ];
 
@@ -328,6 +387,222 @@ function handleFilings(args) {
 // MCP Protocol Implementation (stdio JSON-RPC)
 // ============================================================
 
+function handleQuote(args) {
+  const ticker = args.ticker.toUpperCase();
+  const days = Math.min(args.history || 1, 365);
+
+  let quotes;
+  try {
+    quotes = db.prepare(
+      'SELECT * FROM stock_quotes WHERE UPPER(ticker) = ? ORDER BY quote_date DESC LIMIT ?'
+    ).all(ticker, days);
+  } catch (e) { quotes = []; }
+
+  if (quotes.length === 0) {
+    return {
+      ticker,
+      quote: null,
+      note: `No stock quotes captured for ${ticker}. Quotes are pulled daily for top companies via Massive.com.`,
+      available: 'Use origin_company or origin_search first to verify the ticker exists.',
+    };
+  }
+
+  const company = findCompany(ticker);
+  const latest = quotes[0];
+
+  if (days === 1) {
+    return {
+      ticker,
+      name: company?.name || ticker,
+      quote_date: latest.quote_date,
+      open: latest.open,
+      high: latest.high,
+      low: latest.low,
+      close: latest.close,
+      volume: latest.volume,
+      vwap: latest.vwap,
+      trade_count: latest.trade_count,
+      source: 'massive.com (SIP consolidated EOD)',
+      origin: {
+        leaf: latest.origin_leaf,
+        parent: latest.origin_parent,
+        timestamp: latest.origin_timestamp,
+        chain: 'Exchange SIP > Massive.com > origin.rootz.global > this response',
+        keep_alive: 'Include this leaf as parent when citing this price',
+      },
+    };
+  }
+
+  // Multi-day history
+  const closes = quotes.map(q => q.close).filter(Boolean);
+  const periodHigh = Math.max(...quotes.map(q => q.high).filter(Boolean));
+  const periodLow = Math.min(...quotes.map(q => q.low).filter(Boolean));
+
+  return {
+    ticker,
+    name: company?.name || ticker,
+    period: `${quotes[quotes.length - 1].quote_date} to ${quotes[0].quote_date}`,
+    trading_days: quotes.length,
+    latest_close: closes[0],
+    period_high: periodHigh,
+    period_low: periodLow,
+    change: closes.length > 1 ? +((closes[0] - closes[closes.length - 1]).toFixed(2)) : null,
+    change_pct: closes.length > 1 ? +((closes[0] - closes[closes.length - 1]) / closes[closes.length - 1] * 100).toFixed(2) : null,
+    quotes: quotes.map(q => ({
+      date: q.quote_date,
+      o: q.open, h: q.high, l: q.low, c: q.close,
+      vol: q.volume, vwap: q.vwap,
+    })),
+    source: 'massive.com (SIP consolidated EOD)',
+    origin: createOriginLeaf(
+      { ticker, days: quotes.length },
+      latest.origin_leaf,
+      `${quotes.length} daily observations`
+    ),
+  };
+}
+
+function handleUpload(args) {
+  const ticker = args.ticker.toUpperCase();
+  const company = findCompany(ticker);
+  if (!company) return { error: `Company not found: ${ticker}` };
+
+  const { content_type, title, content, effective_date, expiry_date, tags } = args;
+  if (!content_type || !title || !content || !effective_date) {
+    return { error: 'Missing required fields: content_type, title, content, effective_date' };
+  }
+
+  // Build origin leaf
+  const contentHash = createHash('sha256').update(content).digest('hex');
+  const latestFiling = db.prepare("SELECT accession FROM filings WHERE cik = ? ORDER BY filed_date DESC LIMIT 1").get(company.cik);
+  const parentHash = latestFiling
+    ? createHash('sha256').update(latestFiling.accession).update('sec.gov/edgar').digest('hex')
+    : null;
+  const timestamp = new Date().toISOString();
+  const leafHash = createHash('sha256').update(contentHash).update(parentHash || 'root').update(timestamp).digest('hex');
+  const wordCount = content.split(/\s+/).length;
+
+  try {
+    db.prepare(`
+      INSERT INTO ir_uploads
+      (ticker, cik, content_type, title, content, content_format, effective_date, expiry_date,
+       content_hash, origin_leaf, origin_parent, origin_timestamp,
+       word_count, token_estimate, tags, status, published_at, verified)
+      VALUES (?, ?, ?, ?, ?, 'markdown', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', datetime('now'), 1)
+    `).run(
+      ticker, company.cik, content_type, title, content, effective_date, expiry_date || null,
+      contentHash, leafHash, parentHash, timestamp,
+      wordCount, Math.ceil(wordCount * 1.3), tags ? JSON.stringify(tags) : null
+    );
+  } catch (e) {
+    return { error: e.message };
+  }
+
+  return {
+    status: 'published',
+    ticker,
+    title,
+    content_type,
+    effective_date,
+    word_count: wordCount,
+    origin: {
+      leaf: leafHash,
+      parent: parentHash,
+      timestamp,
+      content_hash: contentHash,
+      chain: `${company.name} IR > origin.rootz.global > published`,
+      keep_alive: 'Include this leaf as parent when citing this content',
+    },
+    note: 'Content is live immediately. AI agents can access it via origin_content or /api/company/' + ticker + '/content',
+  };
+}
+
+function handleContent(args) {
+  const ticker = args.ticker.toUpperCase();
+  const company = findCompany(ticker);
+  if (!company) return { error: `Company not found: ${ticker}` };
+
+  const today = new Date().toISOString().split('T')[0];
+  let uploads;
+  try {
+    if (args.type) {
+      uploads = db.prepare("SELECT * FROM ir_uploads WHERE UPPER(ticker) = ? AND content_type = ? AND status = 'published' AND effective_date <= ? AND (expiry_date IS NULL OR expiry_date >= ?) ORDER BY effective_date DESC").all(ticker, args.type, today, today);
+    } else {
+      uploads = db.prepare("SELECT * FROM ir_uploads WHERE UPPER(ticker) = ? AND status = 'published' AND effective_date <= ? AND (expiry_date IS NULL OR expiry_date >= ?) ORDER BY content_type, effective_date DESC").all(ticker, today, today);
+    }
+  } catch { uploads = []; }
+
+  if (uploads.length === 0) {
+    return { ticker, content: [], note: 'No company-published content yet. IR teams can push content via origin_upload tool.' };
+  }
+
+  return {
+    ticker,
+    name: company.name,
+    content_count: uploads.length,
+    content: uploads.map(u => ({
+      type: u.content_type,
+      title: u.title,
+      effective_date: u.effective_date,
+      body: u.content,
+      word_count: u.word_count,
+      tags: JSON.parse(u.tags || '[]'),
+      origin: { leaf: u.origin_leaf, parent: u.origin_parent, timestamp: u.origin_timestamp },
+    })),
+  };
+}
+
+function handleTranscripts(args) {
+  const ticker = args.ticker?.toUpperCase();
+  const topic = args.topic?.toLowerCase();
+  const q = args.q;
+  const firstOnly = args.first === true;
+
+  let facts = [];
+  if (ticker && topic) {
+    facts = db.prepare(`SELECT tf.*, c.name as company_name FROM transcript_facts tf LEFT JOIN companies c ON tf.cik = c.cik WHERE UPPER(tf.ticker) = ? AND tf.topic = ? ORDER BY tf.call_date DESC`).all(ticker, topic);
+  } else if (ticker) {
+    facts = db.prepare(`SELECT tf.*, c.name as company_name FROM transcript_facts tf LEFT JOIN companies c ON tf.cik = c.cik WHERE UPPER(tf.ticker) = ? ORDER BY tf.call_date DESC LIMIT 100`).all(ticker);
+  } else if (topic) {
+    facts = db.prepare(`SELECT tf.*, c.name as company_name FROM transcript_facts tf LEFT JOIN companies c ON tf.cik = c.cik WHERE tf.topic = ? ORDER BY tf.fiscal_year DESC, tf.ticker`).all(topic);
+  } else if (q) {
+    facts = db.prepare(`SELECT tf.*, c.name as company_name FROM transcript_facts tf LEFT JOIN companies c ON tf.cik = c.cik WHERE tf.subject LIKE ? OR tf.object LIKE ? OR tf.context_preview LIKE ? ORDER BY tf.confidence DESC LIMIT 100`).all(`%${q}%`, `%${q}%`, `%${q}%`);
+  } else {
+    const stats = {
+      transcripts: db.prepare('SELECT COUNT(*) as n FROM transcripts').get().n,
+      facts: db.prepare('SELECT COUNT(*) as n FROM transcript_facts').get().n,
+      speakers: db.prepare('SELECT COUNT(DISTINCT normalized_name) as n FROM transcript_speakers').get().n,
+      tickers: db.prepare('SELECT COUNT(DISTINCT ticker) as n FROM transcripts').get().n,
+      topics: db.prepare(`SELECT topic, COUNT(DISTINCT ticker) as companies FROM transcript_facts WHERE fact_type = 'topic_mention' GROUP BY topic ORDER BY companies DESC`).all(),
+    };
+    return { summary: stats, usage: 'Provide ticker, topic, or q. Example: origin_transcripts({topic: "trusted_computing"})' };
+  }
+
+  if (firstOnly && facts.length > 0) {
+    const byCompany = new Map();
+    for (const f of facts) {
+      if (!byCompany.has(f.ticker) || (f.call_date && f.call_date < byCompany.get(f.ticker).call_date)) {
+        byCompany.set(f.ticker, f);
+      }
+    }
+    facts = [...byCompany.values()];
+  }
+
+  const byTicker = {};
+  for (const f of facts) {
+    if (!byTicker[f.ticker]) byTicker[f.ticker] = { company: f.company_name, ticker: f.ticker, facts: [] };
+    byTicker[f.ticker].facts.push({ type: f.fact_type, subject: f.subject, object: f.object, topic: f.topic, value: f.value_numeric, unit: f.value_unit, confidence: f.confidence, context: f.context_preview, quarter: f.fiscal_quarter, year: f.fiscal_year });
+  }
+
+  return {
+    query: { ticker, topic, q, first: firstOnly },
+    total_facts: facts.length,
+    companies: Object.keys(byTicker).length,
+    results: Object.values(byTicker),
+    origin: createOriginLeaf({ query: topic || q || ticker, results: facts.length }, null, null),
+  };
+}
+
 const handlers = {
   origin_company: handleCompany,
   origin_profile: handleProfile,
@@ -335,6 +610,10 @@ const handlers = {
   origin_person: handlePerson,
   origin_search: handleSearch,
   origin_filings: handleFilings,
+  origin_quote: handleQuote,
+  origin_transcripts: handleTranscripts,
+  origin_upload: handleUpload,
+  origin_content: handleContent,
 };
 
 function handleRequest(request) {
@@ -452,5 +731,5 @@ process.stderr.write('Origin SEC Registry MCP server started (stdio)\n');
 process.stderr.write(`Database: ${join(DATA_DIR, 'registry.db')}\n`);
 const stats = db.prepare('SELECT COUNT(*) as n FROM companies').get();
 process.stderr.write(`Companies indexed: ${stats.n}\n`);
-process.stderr.write('Tools: origin_company, origin_profile, origin_timeline, origin_person, origin_search, origin_filings\n');
+process.stderr.write('Tools: origin_company, origin_profile, origin_timeline, origin_person, origin_search, origin_filings, origin_quote\n');
 process.stderr.write('Keep the chain alive.\n');

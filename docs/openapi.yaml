@@ -1,0 +1,235 @@
+openapi: 3.1.0
+info:
+  title: Origin — SEC AI Registry
+  description: Verified US public company data from SEC EDGAR. 8,000+ companies, stock quotes, filing signals, earnings transcripts. Every response includes a cryptographic origin leaf for provenance tracking.
+  version: 1.0.0
+  contact:
+    email: discover@rootz.global
+    url: https://origin.rootz.global
+servers:
+  - url: https://origin.rootz.global
+paths:
+  /api/company/{ticker}:
+    get:
+      operationId: getCompany
+      summary: Get company identity card (~200 tokens). SEC-verified profile with name, exchange, SIC, headquarters.
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stock ticker symbol (e.g., NVDA, AAPL, TSLA)
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Origin tracking tag for authenticated access
+      responses:
+        '200':
+          description: Company identity with origin provenance leaf
+  /api/company/{ticker}/profile:
+    get:
+      operationId: getCompanyProfile
+      summary: Full company profile (~800 tokens). People, products, partnerships, affiliations.
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stock ticker symbol
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Detailed company profile
+  /api/company/{ticker}/quote:
+    get:
+      operationId: getStockQuote
+      summary: Latest end-of-day stock quote with OHLCV, VWAP, and origin provenance leaf.
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stock ticker symbol
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: EOD stock quote with origin leaf
+  /api/company/{ticker}/filings:
+    get:
+      operationId: getFilings
+      summary: SEC filing index — 10-K, 10-Q, 8-K with EDGAR links. Shows which filings have full text available.
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stock ticker symbol
+        - name: form
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by form type (e.g., 10-K, 10-Q, 8-K)
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Filing index with markdown availability flags
+  /api/company/{ticker}/transcripts:
+    get:
+      operationId: getTranscripts
+      summary: Earnings call transcripts with speakers, facts, metrics, and origin chain.
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stock ticker symbol
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Earnings transcripts with speaker tracking
+  /api/signals:
+    get:
+      operationId: getSignals
+      summary: Filing signal search — 18,000+ signals from 10-K text. 8 types including capex, restructuring, AI adoption.
+      parameters:
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [capex_increase, restructuring, ai_adoption, backlog_growth, platform_shift, risk_concentration, margin_pressure, growth_inflection]
+          description: Signal type to search for
+        - name: ticker
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter signals for a specific company
+        - name: exchange
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by exchange (e.g., Nasdaq, NYSE)
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Filing signals with context from actual 10-K text
+  /api/signals/sleepers:
+    get:
+      operationId: getSleepers
+      summary: Sleeper stocks — companies with multiple strong filing signals. Non-obvious investment opportunities.
+      parameters:
+        - name: exchange
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by exchange (e.g., Nasdaq, NYSE)
+        - name: min_signals
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 3
+          description: Minimum number of distinct signal types
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Companies with multiple strong signals
+  /api/signals/methodology:
+    get:
+      operationId: getMethodology
+      summary: How filing signals are detected — transparent methodology. Every signal links to source text.
+      responses:
+        '200':
+          description: Signal methodology documentation
+  /api/search:
+    get:
+      operationId: searchCompanies
+      summary: Cross-company keyword search across all profiles and filings.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Search query (e.g., artificial intelligence, data center)
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matching companies with relevance context
+  /api/company/{ticker}/quote/history:
+    get:
+      operationId: getQuoteHistory
+      summary: Historical daily stock quotes with chained origin leaves.
+      parameters:
+        - name: ticker
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 30
+          description: Number of trading days
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Historical OHLCV with origin chain
+  /api/topics:
+    get:
+      operationId: getTopics
+      summary: Directory of 23 tracked topics with company counts across earnings transcripts.
+      parameters:
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Topic directory

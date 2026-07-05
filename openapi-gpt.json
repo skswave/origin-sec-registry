@@ -1,0 +1,273 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Origin Data — SEC Company Intelligence",
+    "description": "Structured intelligence for 8,054 US public companies extracted from SEC EDGAR filings. Company profiles, earnings transcripts, stock quotes, analyst coverage, topic analysis, and AI-extracted facts — all with cryptographic provenance tracing back to government filings.",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Rootz Corp",
+      "email": "steven@rootz.global",
+      "url": "https://origin.rootz.global"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://origin.rootz.global",
+      "description": "Production API"
+    }
+  ],
+  "paths": {
+    "/api/company/{ticker}": {
+      "get": {
+        "operationId": "getCompany",
+        "summary": "Company Identity Card",
+        "description": "Get a company's identity card — ticker, CIK, exchange, SIC code, sector, summary, and peak metrics. The starting point for any company lookup.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "description": "Stock ticker symbol (e.g., NVDA, AAPL, MSFT)",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Company identity card with sector, exchange, CIK, summary" }
+        }
+      }
+    },
+    "/api/company/{ticker}/profile": {
+      "get": {
+        "operationId": "getCompanyProfile",
+        "summary": "AI-Extracted Company Profile",
+        "description": "Deep profile extracted from 10-K filings — products, services, key people, partnerships, affiliations, competitive landscape.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "description": "Stock ticker symbol",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "AI-extracted profile with products, people, partnerships" }
+        }
+      }
+    },
+    "/api/company/{ticker}/quote": {
+      "get": {
+        "operationId": "getStockQuote",
+        "summary": "Current Stock Quote",
+        "description": "Latest stock price, change, volume, market cap, and 52-week range.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Current quote with price, change, volume, market cap" }
+        }
+      }
+    },
+    "/api/company/{ticker}/quote/history": {
+      "get": {
+        "operationId": "getQuoteHistory",
+        "summary": "Stock Price History",
+        "description": "Historical daily prices for a ticker.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Historical price data" }
+        }
+      }
+    },
+    "/api/company/{ticker}/filings": {
+      "get": {
+        "operationId": "getFilings",
+        "summary": "SEC Filings",
+        "description": "List of SEC filings for a company — 10-K, 10-Q, 8-K with dates and accession numbers.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "List of SEC filings with type, date, accession number" }
+        }
+      }
+    },
+    "/api/company/{ticker}/transcripts": {
+      "get": {
+        "operationId": "getTranscripts",
+        "summary": "Earnings Call Transcripts",
+        "description": "List of available earnings call transcripts for a company with quarter, date, speaker count, and fact count.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "List of transcripts with metadata" }
+        }
+      }
+    },
+    "/api/company/{ticker}/facts": {
+      "get": {
+        "operationId": "getCompanyFacts",
+        "summary": "AI-Extracted Facts",
+        "description": "All facts extracted from a company's earnings transcripts — metrics, guidance, claims, topic mentions.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Extracted facts organized by topic and quarter" }
+        }
+      }
+    },
+    "/api/company/{ticker}/earnings": {
+      "get": {
+        "operationId": "getEarningsCalendar",
+        "summary": "Earnings Calendar",
+        "description": "Upcoming and past earnings dates for a company.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Earnings dates with confirmed/estimated status" }
+        }
+      }
+    },
+    "/api/company/{ticker}/timeline": {
+      "get": {
+        "operationId": "getTimeline",
+        "summary": "Company Timeline",
+        "description": "Chronological timeline of filings, transcripts, and events for a company.",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Timeline of company events" }
+        }
+      }
+    },
+    "/api/topics": {
+      "get": {
+        "operationId": "getTopics",
+        "summary": "Topic Directory",
+        "description": "All available topics (AI, blockchain, cybersecurity, quantum, etc.) with company counts per topic.",
+        "responses": {
+          "200": { "description": "Topic index with company counts" }
+        }
+      }
+    },
+    "/api/speakers": {
+      "get": {
+        "operationId": "getSpeakers",
+        "summary": "Cross-Company Speaker Index",
+        "description": "Analysts and executives who appear across multiple companies' earnings calls.",
+        "responses": {
+          "200": { "description": "Speaker index with company appearances" }
+        }
+      }
+    },
+    "/api/analyst/{name}": {
+      "get": {
+        "operationId": "getAnalyst",
+        "summary": "Analyst Profile",
+        "description": "Get details about a specific analyst — which companies they cover, which calls they appear on.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Analyst name (URL-encoded)",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Analyst coverage and appearance history" }
+        }
+      }
+    },
+    "/api/search/transcripts": {
+      "get": {
+        "operationId": "searchTranscripts",
+        "summary": "Search Across Transcripts",
+        "description": "Full-text search across all earnings call transcripts.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "description": "Search query",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Matching transcript excerpts with company and quarter" }
+        }
+      }
+    },
+    "/api/earnings": {
+      "get": {
+        "operationId": "getEarningsCalendarAll",
+        "summary": "All Upcoming Earnings",
+        "description": "Earnings calendar across all tracked companies.",
+        "responses": {
+          "200": { "description": "Upcoming earnings dates for all companies" }
+        }
+      }
+    },
+    "/api/signals": {
+      "get": {
+        "operationId": "getSignals",
+        "summary": "Market Signals",
+        "description": "AI-detected signals from recent filings and transcripts.",
+        "responses": {
+          "200": { "description": "Current market signals" }
+        }
+      }
+    },
+    "/api/quotes/coverage": {
+      "get": {
+        "operationId": "getQuoteCoverage",
+        "summary": "Quote Coverage",
+        "description": "Which tickers have stock quote data available.",
+        "responses": {
+          "200": { "description": "List of tickers with quote coverage" }
+        }
+      }
+    }
+  }
+}

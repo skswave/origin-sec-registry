@@ -120,19 +120,31 @@ async function downloadFiling(cik, accession) {
     const filename = href.split('/').pop();
     const lower = filename.toLowerCase();
 
-    // Skip exhibits and R (viewer) files
+    // Skip exhibits, R (viewer) files, and index pages
     if (lower.match(/^r\d/) || lower.includes('exhibit') || lower.match(/^a?10-?k.*exhibit/)) continue;
+    if (lower.includes('-index')) continue;
 
     if (filename.endsWith('.htm') || filename.endsWith('.html')) {
-      candidates.push({ filename, href, lower });
+      // Tag exhibits: broader detection for exhibit filenames
+      // Matches: -ex10, _ex10, xex10, /ex-10, ex_10, exhibit, ex10u, etc.
+      const isExhibit = /[-_x]ex[x_]?\d|[-_]ex\d|^ex[-_]?\d|exhibit/i.test(lower);
+      candidates.push({ filename, href, lower, isExhibit });
     }
   }
 
-  // Priority: ticker-date pattern (aapl-20250927.htm), then 10-k pattern, then first non-exhibit .htm
+  // Priority for main 10-K document:
+  // 1. ticker-YYYYMMDD.htm (EXACT match — no suffix beyond .htm)
+  // 2. 10-k or 10k in filename (but not exhibits mentioning 10-k)
+  // 3. Largest non-exhibit .htm file (the main 10-K is always the largest)
   const tickerLower = (db.prepare('SELECT ticker FROM companies WHERE cik = ?').get(cik)?.ticker || '').toLowerCase();
-  mainDoc = candidates.find(c => c.lower.startsWith(tickerLower + '-'))?.filename
-    || candidates.find(c => c.lower.includes('10-k') || c.lower.includes('10k'))?.filename
-    || candidates.filter(c => !c.lower.startsWith('r') && !c.lower.includes('ex'))[0]?.filename;
+  const datePattern = new RegExp(`^${tickerLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d{8}\\.htm$`, 'i');
+  // Also match any ticker-like prefix with date pattern (some companies use different filing prefixes)
+  const anyDatePattern = /^[a-z]+-\d{8}\.htm$/i;
+  const nonExhibits = candidates.filter(c => !c.isExhibit && !c.lower.startsWith('r'));
+  mainDoc = candidates.find(c => datePattern.test(c.lower) && !c.isExhibit)?.filename
+    || candidates.find(c => anyDatePattern.test(c.lower) && !c.isExhibit)?.filename
+    || nonExhibits.find(c => c.lower.includes('10-k') || c.lower.includes('10k'))?.filename
+    || nonExhibits[0]?.filename;
 
   if (!mainDoc) {
     // Fallback: use the full submission txt file (accession-number format)
@@ -148,15 +160,25 @@ async function downloadFiling(cik, accession) {
   // Strip HTML tags if it's an HTML file
   if (mainDoc.endsWith('.htm') || mainDoc.endsWith('.html')) {
     text = text
+      // Remove XBRL hidden elements (inline XBRL data blocks)
+      .replace(/<ix:hidden[^>]*>[\s\S]*?<\/ix:hidden>/gi, '')
+      .replace(/<ix:header[^>]*>[\s\S]*?<\/ix:header>/gi, '')
+      // Remove style and script blocks
       .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
       .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
+      // Remove all HTML/XBRL tags but keep text content
       .replace(/<[^>]+>/g, ' ')
+      // Clean up HTML entities
       .replace(/&nbsp;/g, ' ')
       .replace(/&amp;/g, '&')
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"')
       .replace(/&#\d+;/g, '')
+      // Remove XBRL namespace URIs and data that leak through
+      .replace(/https?:\/\/(?:fasb\.org|xbrl\.org|www\.xbrl\.org|www\.sec\.gov\/cgi)[^\s]*/g, '')
+      .replace(/\b(?:us-gaap|dei|srt|xbrli|iso4217):[A-Za-z0-9]+/g, '')
+      // Collapse whitespace
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -172,59 +194,144 @@ async function downloadFiling(cik, accession) {
 // Step 3: Extract Item 1 (Business Description) from the filing
 // ============================================================
 function extractBusinessDescription(text) {
-  // Try to find Item 1. Business section
-  // Common patterns: "ITEM 1.", "Item 1.", "ITEM 1 ", "BUSINESS"
+  // Strategy: find ALL occurrences of "Item 1. Business", score each by the
+  // distance to the next section marker, then pick the one with the LARGEST
+  // gap. The real section will be 5K–100K+ chars; TOC entries are typically
+  // 100–2000 chars even with verbose formatting or page numbers.
+
   const patterns = [
-    /ITEM\s*1[\.\s]+BUSINESS/i,
-    /ITEM\s*1[\.\s]*\n/i,
-    /Item\s*1[\.\s]+Business/i,
-    /PART\s*I[\s\n]+ITEM\s*1/i,
+    /ITEM\s*1[\.\s]+BUSINESS/gi,
+    /Item\s*1[\.\s]+Business/g,
+    /PART\s*I[\s\n]+ITEM\s*1/gi,
+    /DESCRIPTION\s+OF\s+BUSINESS/gi,
   ];
 
-  let startIdx = -1;
+  // Collect all candidate start positions (deduplicate nearby matches)
+  const rawCandidates = [];
   for (const pattern of patterns) {
-    const match = text.search(pattern);
-    if (match !== -1) {
-      startIdx = match;
-      break;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      rawCandidates.push(match.index);
+    }
+  }
+  rawCandidates.sort((a, b) => a - b);
+
+  // Deduplicate: if two candidates are within 200 chars, keep the first
+  const candidates = [];
+  for (const idx of rawCandidates) {
+    if (candidates.length === 0 || idx - candidates[candidates.length - 1] > 200) {
+      candidates.push(idx);
     }
   }
 
-  if (startIdx === -1) {
-    // Try broader search
-    const bizIdx = text.indexOf('Business');
-    if (bizIdx > 0 && bizIdx < text.length * 0.3) {
-      startIdx = bizIdx;
-    }
-  }
-
-  // Find the end — usually Item 1A (Risk Factors) or Item 2 (Properties)
+  // End patterns — marks where Item 1 ends
   const endPatterns = [
     /ITEM\s*1A[\.\s]+RISK\s*FACTORS/i,
+    /ITEM\s*1A[\.\s]/i,
     /ITEM\s*1B/i,
     /ITEM\s*2[\.\s]+PROPERTIES/i,
-    /Item\s*1A/i,
+    /Item\s*1A[\.\s]+Risk/i,
     /Item\s*2[\.\s]+Properties/i,
   ];
 
-  let endIdx = text.length;
-  if (startIdx >= 0) {
-    const searchFrom = startIdx + 500; // Skip at least 500 chars into the section
-    for (const pattern of endPatterns) {
-      const match = text.substring(searchFrom).search(pattern);
-      if (match !== -1) {
-        endIdx = searchFrom + match;
-        break;
+  // Score each candidate by gap to the next section marker.
+  // Also detect cross-references: "Item 1. BusinessReimbursement" (no space after
+  // "Business") vs real headers: "Item 1. BUSINESS\n\nAmgen Inc..." (whitespace).
+  const scored = candidates.map(idx => {
+    let nextItemDist = Infinity;
+    for (const ep of endPatterns) {
+      const after = text.substring(idx + 50).search(ep);
+      if (after !== -1 && after < nextItemDist) {
+        nextItemDist = after;
+      }
+    }
+
+    // Detect inline cross-references: check the character immediately after the
+    // first "business" in the matched text. Real headers have whitespace after
+    // "Business"; cross-refs have a letter (subsection name appended directly).
+    const afterMatch = text.substring(idx, idx + 80);
+    const bizPos = afterMatch.search(/business/i);
+    let isCrossRef = false;
+    if (bizPos !== -1) {
+      const charAfter = afterMatch[bizPos + 8]; // "business" is 8 chars
+      isCrossRef = !!charAfter && /[A-Za-z]/.test(charAfter);
+    }
+
+    return { idx, gap: nextItemDist, isCrossRef };
+  });
+
+  // Priority: non-cross-ref candidates with finite gap > 2000
+  const realHeaders = scored.filter(s => !s.isCrossRef && s.gap !== Infinity && s.gap > 2000);
+  let bestIdx = -1;
+  let bestGap = 0;
+
+  if (realHeaders.length > 0) {
+    for (const s of realHeaders) {
+      if (s.gap > bestGap) { bestGap = s.gap; bestIdx = s.idx; }
+    }
+  } else {
+    // Fall back to any candidate with finite gap > 2000 (including cross-refs)
+    const withFiniteGap = scored.filter(s => s.gap !== Infinity && s.gap > 2000);
+    if (withFiniteGap.length > 0) {
+      for (const s of withFiniteGap) {
+        if (s.gap > bestGap) { bestGap = s.gap; bestIdx = s.idx; }
+      }
+    } else {
+      // Try any finite gap
+      const anyFinite = scored.filter(s => s.gap !== Infinity);
+      if (anyFinite.length > 0) {
+        for (const s of anyFinite) {
+          if (s.gap > bestGap) { bestGap = s.gap; bestIdx = s.idx; }
+        }
+      } else if (scored.length > 0) {
+        // All gaps Infinity — take earliest candidate
+        bestIdx = scored[0].idx;
       }
     }
   }
 
-  if (startIdx === -1) {
+  // If still no candidates, try broader "ITEM 1" without "BUSINESS"
+  if (bestIdx === -1) {
+    const itemOnePattern = /ITEM\s*1[\.\s]/gi;
+    let match;
+    while ((match = itemOnePattern.exec(text)) !== null) {
+      let nextItemDist = Infinity;
+      for (const ep of endPatterns) {
+        const after = text.substring(match.index + 50).search(ep);
+        if (after !== -1 && after < nextItemDist) {
+          nextItemDist = after;
+        }
+      }
+      if (nextItemDist > bestGap) {
+        bestGap = nextItemDist;
+        bestIdx = match.index;
+      }
+    }
+  }
+
+  if (bestIdx === -1) {
     // Last resort: take first 15000 chars
     return text.substring(0, 15000);
   }
 
-  let section = text.substring(startIdx, endIdx);
+  // Find the end of the section
+  let endIdx = text.length;
+  const searchFrom = bestIdx + 500;
+  for (const pattern of endPatterns) {
+    const match = text.substring(searchFrom).search(pattern);
+    if (match !== -1) {
+      const candidate = searchFrom + match;
+      if (candidate < endIdx) endIdx = candidate;
+    }
+  }
+
+  let section = text.substring(bestIdx, endIdx);
+
+  // Sanity check: if extracted section is suspiciously short, it's likely a TOC entry.
+  // Fall back to the raw text starting from the best position.
+  if (section.replace(/\s+/g, ' ').trim().length < 500 && text.length > 15000) {
+    section = text.substring(bestIdx, bestIdx + 15000);
+  }
 
   // Limit to ~15000 chars to keep API costs down
   if (section.length > 15000) {
@@ -322,9 +429,12 @@ Rules:
 // Basic extraction (no AI, regex-based)
 // ============================================================
 function basicExtraction(companyName, ticker, text) {
-  // Extract a basic summary from the first ~500 chars
+  // Extract a basic summary from the first ~500 chars, stripping common boilerplate
   const firstParagraph = text
     .replace(/ITEM\s*1[\.\s]+BUSINESS/i, '')
+    .replace(/^[\s\S]{0,50}PART\s+I\s*/i, '')
+    .replace(/^[\s\S]{0,20}DESCRIPTION\s+OF\s+BUSINESS\s*/i, '')
+    .replace(/^\s*Table\s+of\s+Contents?\s*/i, '')
     .trim()
     .substring(0, 800)
     .replace(/\s+/g, ' ')

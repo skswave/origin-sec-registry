@@ -3,3 +3,10 @@ data/
 .env
 .mcpregistry_github_token
 .mcpregistry_registry_token
+
+# per-ticker dataset lives in skswave/origin-data, not here
+origin-skills/
+
+# large local db backups — never commit
+backups/
+*.db
